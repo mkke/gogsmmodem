@@ -5,7 +5,8 @@
 //
 // One goroutine per Modem reads the port and writes the commands. It stops
 // on Close, on the first failed read from the port, and when a command gets
-// no answer within CommandTimeout, or InitTimeout for a command New sends.
+// no answer within CommandTimeout, MessageTimeout for +CMGS, or InitTimeout
+// for a command New sends.
 // It then closes OOB, so a caller ranging over OOB sees the end of the modem
 // in each case. A command after that returns ErrClosed.
 //
@@ -25,19 +26,25 @@ import (
 	"time"
 )
 
-// CommandTimeout bounds the wait for the answer to one command. It covers
-// +CMGS, which waits for the network to take the message.
-const CommandTimeout = 2 * time.Minute
+// CommandTimeout bounds the wait for the answer to one command, and
+// MessageTimeout the wait for the answer to +CMGS, which waits for the
+// network to take the message. Huawei's ME906s application guide
+// recommends these values (section 1.3.3).
+const (
+	CommandTimeout = 30 * time.Second
+	MessageTimeout = time.Minute
+)
 
 // InitTimeout bounds the wait for the answer to each command New sends. A
 // modem answers these at once, so a modem that has not answered within it
 // does not answer at all.
 const InitTimeout = 10 * time.Second
 
-// commandTimeout and initTimeout are the bounds in force. The tests
-// shorten them.
+// commandTimeout, messageTimeout and initTimeout are the bounds in force.
+// The tests shorten them.
 var (
 	commandTimeout = CommandTimeout
+	messageTimeout = MessageTimeout
 	initTimeout    = InitTimeout
 )
 
@@ -238,6 +245,31 @@ func (self *Modem) SignalQuality() (SignalQuality, error) {
 	return SignalQuality{}, fmt.Errorf("gogsmmodem: AT+CSQ: %#v instead of the signal quality", packet)
 }
 
+// RFSwitch returns the ^RFSWITCH answer of a Huawei modem: the state of its
+// radio switches.
+func (self *Modem) RFSwitch() (RFSwitch, error) {
+	packet, err := self.send("^RFSWITCH?")
+	if err != nil {
+		return RFSwitch{}, err
+	}
+	if s, ok := packet.(RFSwitch); ok {
+		return s, nil
+	}
+	return RFSwitch{}, fmt.Errorf("gogsmmodem: AT^RFSWITCH?: %#v instead of the switch state", packet)
+}
+
+// SetRFSwitch sets the radio's software switch of a Huawei modem with
+// AT^RFSWITCH, and returns the modem's error. The modem stores the setting
+// and powers on with it. On, it equals AT+CFUN=1, and off AT+CFUN=0.
+func (self *Modem) SetRFSwitch(on bool) error {
+	state := 0
+	if on {
+		state = 1
+	}
+	_, err := self.send("^RFSWITCH", state)
+	return err
+}
+
 // Restart writes AT+CFUN=1,1 to port, which restarts the modem as a power
 // cycle does, and returns the error of the write. It reads no answer: the
 // modem leaves its bus while it restarts, so its port fails, and the port
@@ -335,7 +367,9 @@ func lineChannel(r io.Reader, done <-chan struct{}) <-chan string {
 	return ret
 }
 
-var reQuestion = regexp.MustCompile(`AT(\+[A-Z]+)`)
+// reQuestion finds the name of a standard (+) or Huawei (^) command, which
+// starts the lines of its answer.
+var reQuestion = regexp.MustCompile(`AT([+^][A-Z]+)`)
 
 func isFinalStatus(status string) bool {
 	return status == "OK" ||
@@ -388,6 +422,8 @@ func parsePacket(status, header, body string) Packet {
 		return Operator{intArg(args, 0), intArg(args, 1), textArg(args, 2), intArg(args, 3)}
 	case "+CSQ":
 		return SignalQuality{intArg(args, 0), intArg(args, 1)}
+	case "^RFSWITCH":
+		return RFSwitch{Software: intArg(args, 0) == 1, Hardware: intArg(args, 1) == 1}
 	case "+CSCA":
 		return SMSCAddress{args}
 	case "+CMGR":
@@ -572,7 +608,7 @@ func (self *Modem) expire() error {
 // body before its prompt, so a body sent earlier is lost and the command
 // never ends.
 func (self *Modem) sendBody(cmd string, body string, args ...any) (Packet, error) {
-	deadline := time.NewTimer(commandTimeout)
+	deadline := time.NewTimer(messageTimeout)
 	defer deadline.Stop()
 	if err := self.transmit(formatCommand(cmd, args...), deadline.C); err != nil {
 		return nil, err

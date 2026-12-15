@@ -55,6 +55,14 @@ func main() {
 ```
 
 ### Changelog
+0.6.0
+
+- `RFSwitch` and `SetRFSwitch` read and set the radio switches of a Huawei
+  modem (`AT^RFSWITCH`), and its `^RFSWITCH` reports arrive on `OOB`.
+- The answer to a Huawei `^` command reaches its caller.
+- `CommandTimeout` is 30 seconds, and `MessageTimeout` (60 seconds) bounds
+  `+CMGS`, as Huawei's ME906s application guide recommends.
+
 0.5.0
 
 - `CSRegistration`, `EPSRegistration`, `Operator` and `SignalQuality`

@@ -107,6 +107,20 @@ type SignalQuality struct {
 	BER  int
 }
 
+// RFSwitch is a ^RFSWITCH answer or report of a Huawei modem: the state of
+// the radio's software switch, which the modem stores, and of its hardware
+// switch, the W_DISABLE# pin.
+type RFSwitch struct {
+	Software bool
+	Hardware bool
+}
+
+// IsOn reports whether the radio is on, which it is only when both
+// switches are on.
+func (s RFSwitch) IsOn() bool {
+	return s.Software && s.Hardware
+}
+
 // MessageNotification is a +CMTI report: a new message at Index in Storage.
 type MessageNotification struct {
 	Storage string

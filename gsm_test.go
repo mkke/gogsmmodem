@@ -529,6 +529,52 @@ func TestRegistrationIsRegistered(t *testing.T) {
 	}
 }
 
+// A Huawei modem answers ^RFSWITCH with both switches, takes a new state of
+// the software switch, and reports a change on OOB.
+func TestRFSwitch(t *testing.T) {
+	modem, err := New(NewMockSerialPort(appendLists(initReplay, []string{
+		"->AT^RFSWITCH?\r\n",
+		"<-\r\n^RFSWITCH: 0,1\r\n\r\nOK\r\n",
+		"->AT^RFSWITCH=1\r\n",
+		"<-\r\nOK\r\n",
+		"<-\r\n^RFSWITCH: 1,1\r\n",
+	})), false)
+	if err != nil {
+		t.Fatal("Expected: no error, got:", err)
+	}
+	s, err := modem.RFSwitch()
+	if err != nil {
+		t.Fatalf("RFSwitch: %v", err)
+	}
+	if want := (RFSwitch{Software: false, Hardware: true}); s != want || s.IsOn() {
+		t.Errorf("RFSwitch = %#v (on %v), want %#v, off", s, s.IsOn(), want)
+	}
+	if err := modem.SetRFSwitch(true); err != nil {
+		t.Errorf("SetRFSwitch: %v", err)
+	}
+	assertOOBCommands(t, modem, []Packet{RFSwitch{Software: true, Hardware: true}})
+}
+
+// A message the network does not take within messageTimeout returns
+// ErrTimeout.
+func TestSendMessageTimeout(t *testing.T) {
+	prev := messageTimeout
+	messageTimeout = 20 * time.Millisecond
+	t.Cleanup(func() { messageTimeout = prev })
+	modem, err := New(NewMockSerialPort(appendLists(initReplay, []string{
+		"->AT+CMGS=\"441234567890\"\r\n",
+		"<-\r\n> ",
+		"->Body\x1a",
+	})), false)
+	if err != nil {
+		t.Fatal("Expected: no error, got:", err)
+	}
+	defer modem.Close()
+	if err := modem.SendMessage("441234567890", "Body"); err != ErrTimeout {
+		t.Errorf("SendMessage: err = %v, want ErrTimeout", err)
+	}
+}
+
 func TestRestart(t *testing.T) {
 	var port bytes.Buffer
 	if err := Restart(&port); err != nil {
