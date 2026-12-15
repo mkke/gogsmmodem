@@ -14,6 +14,7 @@ import (
 func TestInitWithoutSIM(t *testing.T) {
 	before := runtime.NumGoroutine()
 	replay := []string{
+		"->\x1b",
 		"->ATZ\r\n",
 		"<-\r\nOK\r\n",
 		"->ATE0\r\n",

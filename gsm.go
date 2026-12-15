@@ -5,9 +5,12 @@
 //
 // One goroutine per Modem reads the port and writes the commands. It stops
 // on Close, on the first failed read from the port, and when a command gets
-// no answer within CommandTimeout. It then closes OOB, so a caller ranging
-// over OOB sees the end of the modem in each case. A command after that
-// returns ErrClosed.
+// no answer within CommandTimeout, or InitTimeout for a command New sends.
+// It then closes OOB, so a caller ranging over OOB sees the end of the modem
+// in each case. A command after that returns ErrClosed.
+//
+// New first writes ESC, which cancels a text entry an earlier process left
+// the modem in, and then waits a second before it resets the modem.
 package gogsmmodem
 
 import (
@@ -26,8 +29,21 @@ import (
 // +CMGS, which waits for the network to take the message.
 const CommandTimeout = 2 * time.Minute
 
-// commandTimeout is the bound in force. The tests shorten it.
-var commandTimeout = CommandTimeout
+// InitTimeout bounds the wait for the answer to each command New sends. A
+// modem answers these at once, so a modem that has not answered within it
+// does not answer at all.
+const InitTimeout = 10 * time.Second
+
+// commandTimeout and initTimeout are the bounds in force. The tests
+// shorten them.
+var (
+	commandTimeout = CommandTimeout
+	initTimeout    = InitTimeout
+)
+
+// cancelSettle is how long New reads and drops the answers to its cancel of
+// a text entry. The tests shorten it.
+var cancelSettle = time.Second
 
 // Modem is a GSM modem that New has initialised. Each method sends one AT
 // command and waits for its reply, so a Modem serves one caller at a time.
@@ -583,12 +599,18 @@ func (self *Modem) sendBody(cmd string, body string, args ...any) (Packet, error
 	return response, nil
 }
 
-// send sends the AT command cmd with args and returns the modem's answer.
-// An answer of ERROR, +CME ERROR or +CMS ERROR comes back as a *ModemError,
-// and a Modem whose reader has stopped returns ErrClosed. Without an answer
-// within commandTimeout it returns ErrTimeout and stops the reader.
+// send sends the AT command cmd with args and returns the modem's answer, as
+// sendWithin does with commandTimeout.
 func (self *Modem) send(cmd string, args ...any) (Packet, error) {
-	deadline := time.NewTimer(commandTimeout)
+	return self.sendWithin(commandTimeout, cmd, args...)
+}
+
+// sendWithin sends the AT command cmd with args and returns the modem's
+// answer. An answer of ERROR, +CME ERROR or +CMS ERROR comes back as a
+// *ModemError, and a Modem whose reader has stopped returns ErrClosed.
+// Without an answer within bound it returns ErrTimeout and stops the reader.
+func (self *Modem) sendWithin(bound time.Duration, cmd string, args ...any) (Packet, error) {
+	deadline := time.NewTimer(bound)
 	defer deadline.Stop()
 	if err := self.transmit(formatCommand(cmd, args...), deadline.C); err != nil {
 		return nil, err
@@ -603,21 +625,51 @@ func (self *Modem) send(cmd string, args ...any) (Packet, error) {
 	return response, nil
 }
 
+// cancelInput writes ESC, which ends a text entry the modem may wait in
+// after a +CMGS prompt without sending the text. A modem in command mode
+// ignores it. The answers that arrive within cancelSettle are dropped, so
+// the answer to a cancelled entry is not taken for the answer to ATZ.
+func (self *Modem) cancelInput() error {
+	settle := time.NewTimer(cancelSettle)
+	defer settle.Stop()
+	if err := self.transmit("\x1b", settle.C); err != nil {
+		return err
+	}
+	for {
+		select {
+		case <-self.rx:
+		case <-self.stopped:
+			return ErrClosed
+		case <-settle.C:
+			return nil
+		}
+	}
+}
+
+// init cancels a text entry the modem may wait in, then resets the modem
+// and sets it up for text messages. Each command gets initTimeout for its
+// answer.
 func (self *Modem) init() error {
+	send := func(cmd string, args ...any) (Packet, error) {
+		return self.sendWithin(initTimeout, cmd, args...)
+	}
+	if err := self.cancelInput(); err != nil {
+		return err
+	}
 	// clear settings
-	if _, err := self.send("Z"); err != nil {
+	if _, err := send("Z"); err != nil {
 		return err
 	}
 	log.Println("Reset")
 	// turn off echo
-	if _, err := self.send("E0"); err != nil {
+	if _, err := send("E0"); err != nil {
 		return err
 	}
 	log.Println("Echo off")
 	// use combined storage (MT)
-	msg, err := self.send("+CPMS", "SM", "SM", "SM")
+	msg, err := send("+CPMS", "SM", "SM", "SM")
 	if err != nil {
-		msg, err = self.send("+CPMS", "SM", "SM")
+		msg, err = send("+CPMS", "SM", "SM")
 		if err != nil {
 			return err
 		}
@@ -626,10 +678,10 @@ func (self *Modem) init() error {
 	log.Printf("Set SMS Storage: %d/%d used\n", sinfo.UsedSpace1, sinfo.MaxSpace1)
 	// set SMS text mode - easiest to implement. Ignore response which is
 	// often a benign error.
-	self.send("+CMGF", 1)
+	send("+CMGF", 1)
 
 	log.Println("Set SMS routing mode");
-	r, err := self.send("+CNMI", 0, 1, 0, 1, 1);
+	r, err := send("+CNMI", 0, 1, 0, 1, 1);
 	if err != nil {
 		return err
 	}
@@ -638,13 +690,13 @@ func (self *Modem) init() error {
 	// get SMSC
 	// the modem complains if SMSC has not been set, but stores it correctly, so
 	// query for stored value, then send a set from the query response.
-	r, err = self.send("+CSCA?")
+	r, err = send("+CSCA?")
 	if err != nil {
 		return err
 	}
 	smsc := r.(SMSCAddress)
 	log.Println("Got SMSC:", smsc.Args)
-	r, err = self.send("+CSCA", smsc.Args...)
+	r, err = send("+CSCA", smsc.Args...)
 	if err != nil {
 		return err
 	}

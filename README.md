@@ -62,6 +62,9 @@ func main() {
 - `+CREG` and `+CEREG` reports the modem sends on its own arrive on `OOB`
   as `Registration`.
 - `Restart` writes `AT+CFUN=1,1` to a port, which restarts the modem.
+- `New` writes ESC before `ATZ`, which cancels a text entry the modem
+  still waits in, and drops the answers that arrive within a second.
+- `InitTimeout` (10 seconds) bounds each command `New` sends.
 
 0.4.0
 

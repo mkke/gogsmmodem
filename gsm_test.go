@@ -6,12 +6,19 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"os"
 	"reflect"
 	"testing"
 	"time"
 )
 
+func TestMain(m *testing.M) {
+	cancelSettle = 10 * time.Millisecond
+	os.Exit(m.Run())
+}
+
 var initReplay = []string{
+	"->\x1b",
 	"->ATZ\r\n",
 	"<-\r\nOK\r\n",
 	"->ATE0\r\n",
@@ -163,14 +170,32 @@ func withCommandTimeout(t *testing.T, d time.Duration) {
 	t.Cleanup(func() { commandTimeout = prev })
 }
 
-// A modem that does not answer the reset makes New return ErrTimeout.
+// A modem that does not answer the reset makes New return ErrTimeout after
+// initTimeout, not after commandTimeout.
 func TestInitTimeout(t *testing.T) {
-	withCommandTimeout(t, 20*time.Millisecond)
-	port := NewMockSerialPort([]string{"->ATZ\r\n"})
+	prev := initTimeout
+	initTimeout = 20 * time.Millisecond
+	t.Cleanup(func() { initTimeout = prev })
+	port := NewMockSerialPort([]string{"->\x1b", "->ATZ\r\n"})
+	start := time.Now()
 	if _, err := New(port, false); err != ErrTimeout {
 		t.Errorf("New: err = %v, want ErrTimeout", err)
 	}
+	if elapsed := time.Since(start); elapsed > 5*time.Second {
+		t.Errorf("New returned after %v, want about initTimeout", elapsed)
+	}
 	port.Close()
+}
+
+// A modem that waits for the text of a message answers the ESC of New, and
+// New drops that answer rather than taking it for the answer to ATZ.
+func TestInitCancelsTextEntry(t *testing.T) {
+	replay := appendLists([]string{"->\x1b", "<-\r\nOK\r\n"}, initReplay[1:])
+	modem, err := New(NewMockSerialPort(replay), false)
+	if err != nil {
+		t.Fatal("Expected: no error, got:", err)
+	}
+	modem.Close()
 }
 
 // A command without an answer returns ErrTimeout and stops listen: OOB
