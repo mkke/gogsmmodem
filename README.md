@@ -55,6 +55,12 @@ func main() {
 ```
 
 ### Changelog
+0.7.0
+
+- The reports wait in a queue until the caller reads `OOB`. A modem that
+  sent more reports than `OOB` holds before `New` returned stopped `New`
+  with `ErrTimeout`.
+
 0.6.0
 
 - `RFSwitch` and `SetRFSwitch` read and set the radio switches of a Huawei

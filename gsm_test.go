@@ -124,6 +124,22 @@ func TestIncoming(t *testing.T) {
 	assertOOBCommands(t, modem, receivedCommands)
 }
 
+// A modem that has just started sends more reports than OOB holds before
+// New returns. New still finishes, and OOB carries every report in order.
+func TestNewWithManyReports(t *testing.T) {
+	var replay []string
+	var want []Packet
+	for i := 0; i < 40; i++ {
+		replay = append(replay, fmt.Sprintf("<-\r\n+CMTI: \"SM\",%d\r\n", i))
+		want = append(want, MessageNotification{"SM", i})
+	}
+	modem, err := New(NewMockSerialPort(appendLists(replay, initReplay)), false)
+	if err != nil {
+		t.Fatal("Expected: no error, got:", err)
+	}
+	assertOOBCommands(t, modem, want)
+}
+
 // A Close while listen waits to put a packet on a full OOB returns, and OOB
 // then closes after the packets it holds.
 func TestCloseStopsListen(t *testing.T) {

@@ -10,6 +10,10 @@
 // It then closes OOB, so a caller ranging over OOB sees the end of the modem
 // in each case. A command after that returns ErrClosed.
 //
+// The reports wait in a queue until the caller reads OOB, so a command does
+// not wait for a reader of OOB. A modem that has just started sends many
+// reports before New returns, and the caller reads OOB only after it.
+//
 // New first writes ESC, which cancels a text entry an earlier process left
 // the modem in, and then waits a second before it resets the modem.
 package gogsmmodem
@@ -62,6 +66,9 @@ type Modem struct {
 	port  io.ReadWriteCloser
 	rx    chan Packet
 	tx    chan string
+	// reports carries the reports from listen to forward, which passes
+	// them on to OOB.
+	reports chan Packet
 	// done is closed to stop listen, and stopped is closed when it has.
 	done      chan struct{}
 	stopped   chan struct{}
@@ -85,9 +92,11 @@ func New(port io.ReadWriteCloser, debug bool) (*Modem, error) {
 		port:    port,
 		rx:      rx,
 		tx:      tx,
+		reports: make(chan Packet),
 		done:    make(chan struct{}),
 		stopped: make(chan struct{}),
 	}
+	go forward(modem.reports, oob)
 	// run send/receive goroutine
 	go modem.listen()
 
@@ -99,6 +108,41 @@ func New(port io.ReadWriteCloser, debug bool) (*Modem, error) {
 		return nil, err
 	}
 	return modem, nil
+}
+
+// forward passes the reports from in to out in order, and holds those that
+// out has no room for, so a send on in never waits for a reader of out.
+// When in is closed, it puts the reports it holds on out while out has
+// room, drops the rest, and closes out.
+func forward(in <-chan Packet, out chan<- Packet) {
+	defer close(out)
+	var queue []Packet
+	for {
+		// A nil channel never takes a send, so with an empty queue only
+		// the receive can happen.
+		var send chan<- Packet
+		var next Packet
+		if len(queue) > 0 {
+			send, next = out, queue[0]
+		}
+		select {
+		case p, ok := <-in:
+			if !ok {
+				for _, p := range queue {
+					select {
+					case out <- p:
+					default:
+						return
+					}
+				}
+				return
+			}
+			queue = append(queue, p)
+		case send <- next:
+			queue[0] = nil
+			queue = queue[1:]
+		}
+	}
 }
 
 // stop tells listen to stop, without waiting for it.
@@ -485,11 +529,11 @@ func parsePacket(status, header, body string) Packet {
 
 // listen reads the port and writes the commands from tx until done is closed
 // or a read from the port fails. Each send it makes also waits on done, so
-// Close never waits for a reader of rx or OOB. It closes OOB and then stopped
-// when it returns.
+// Close never waits for a reader of rx or OOB. It closes reports, which makes
+// forward close OOB, and then stopped when it returns.
 func (self *Modem) listen() {
 	defer close(self.stopped)
-	defer close(self.OOB)
+	defer close(self.reports)
 	in := lineChannel(self.port, self.done)
 	var echo, last, header, body string
 	for {
@@ -541,7 +585,7 @@ func (self *Modem) listen() {
 				p := parsePacket("OK", line, "")
 				if p != nil {
 					select {
-					case self.OOB <- p:
+					case self.reports <- p:
 					case <-self.done:
 						return
 					}
