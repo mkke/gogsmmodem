@@ -1,6 +1,7 @@
 package gogsmmodem
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -368,6 +369,149 @@ func TestListMessagesEmpty(t *testing.T) {
 		t.Errorf("Expected: %#v, got %#v", expected, msg)
 	}
 	modem.Close()
+}
+
+var networkReplay = []string{
+	"->AT+CREG?\r\n",
+	"<-\r\n+CREG: 0,1\r\n\r\nOK\r\n",
+	"->AT+CEREG?\r\n",
+	"<-\r\n+CEREG: 2,1,\"1A2B\",\"01C3D4E5\",7\r\n\r\nOK\r\n",
+	"->AT+COPS?\r\n",
+	"<-\r\n+COPS: 0,0,\"Telekom.de\",7\r\n\r\nOK\r\n",
+	"->AT+CSQ\r\n",
+	"<-\r\n+CSQ: 18,99\r\n\r\nOK\r\n",
+}
+
+func TestNetworkQueries(t *testing.T) {
+	modem, err := New(NewMockSerialPort(appendLists(initReplay, networkReplay)), false)
+	if err != nil {
+		t.Fatal("Expected: no error, got:", err)
+	}
+	defer modem.Close()
+
+	if cs, err := modem.CSRegistration(); err != nil {
+		t.Errorf("CSRegistration: %v", err)
+	} else if want := (Registration{"+CREG", 1, "", "", -1}); cs != want {
+		t.Errorf("CSRegistration = %#v, want %#v", cs, want)
+	}
+	if eps, err := modem.EPSRegistration(); err != nil {
+		t.Errorf("EPSRegistration: %v", err)
+	} else if want := (Registration{"+CEREG", 1, "1A2B", "01C3D4E5", 7}); eps != want {
+		t.Errorf("EPSRegistration = %#v, want %#v", eps, want)
+	}
+	if op, err := modem.Operator(); err != nil {
+		t.Errorf("Operator: %v", err)
+	} else if want := (Operator{0, 0, "Telekom.de", 7}); op != want {
+		t.Errorf("Operator = %#v, want %#v", op, want)
+	}
+	if q, err := modem.SignalQuality(); err != nil {
+		t.Errorf("SignalQuality: %v", err)
+	} else if want := (SignalQuality{18, 99}); q != want {
+		t.Errorf("SignalQuality = %#v, want %#v", q, want)
+	}
+}
+
+// A modem on no network answers +COPS with the mode alone.
+func TestOperatorNoNetwork(t *testing.T) {
+	modem, err := New(NewMockSerialPort(appendLists(initReplay, []string{
+		"->AT+COPS?\r\n",
+		"<-\r\n+COPS: 0\r\n\r\nOK\r\n",
+	})), false)
+	if err != nil {
+		t.Fatal("Expected: no error, got:", err)
+	}
+	defer modem.Close()
+
+	if op, err := modem.Operator(); err != nil {
+		t.Errorf("Operator: %v", err)
+	} else if want := (Operator{0, -1, "", -1}); op != want {
+		t.Errorf("Operator = %#v, want %#v", op, want)
+	}
+}
+
+// A refused registration query returns the modem's error.
+func TestCSRegistrationRefused(t *testing.T) {
+	modem, err := New(NewMockSerialPort(appendLists(initReplay, []string{
+		"->AT+CREG?\r\n",
+		"<-\r\n+CME ERROR: 10\r\n",
+	})), false)
+	if err != nil {
+		t.Fatal("Expected: no error, got:", err)
+	}
+	defer modem.Close()
+
+	_, err = modem.CSRegistration()
+	var me *ModemError
+	if !errors.As(err, &me) || me.CMS || me.Code != CMESIMNotInserted {
+		t.Errorf("Expected: +CME ERROR 10, got: %v", err)
+	}
+}
+
+// Registration reports the modem sends on its own arrive on OOB, also
+// after an answer to the same command.
+func TestRegistrationReports(t *testing.T) {
+	replay := appendLists(initReplay, []string{
+		"->AT+CREG?\r\n",
+		"<-\r\n+CREG: 1,2\r\n\r\nOK\r\n",
+		"<-\r\n+CREG: 1\r\n",
+		"<-\r\n+CEREG: 1,\"1A2B\",\"01C3D4E5\",7\r\n",
+	})
+	modem, err := New(NewMockSerialPort(replay), false)
+	if err != nil {
+		t.Fatal("Expected: no error, got:", err)
+	}
+	if r, err := modem.CSRegistration(); err != nil {
+		t.Errorf("CSRegistration: %v", err)
+	} else if r.State != RegistrationSearching {
+		t.Errorf("CSRegistration = %#v, want state %d", r, RegistrationSearching)
+	}
+	assertOOBCommands(t, modem, []Packet{
+		Registration{"+CREG", 1, "", "", -1},
+		Registration{"+CEREG", 1, "1A2B", "01C3D4E5", 7},
+	})
+}
+
+func TestParseRegistration(t *testing.T) {
+	tests := []struct {
+		line string
+		want Registration
+	}{
+		{"+CREG: 0,1", Registration{"+CREG", 1, "", "", -1}},
+		{"+CREG: 2,5,\"1A2B\",\"01C3\"", Registration{"+CREG", 5, "1A2B", "01C3", -1}},
+		{"+CREG: 2,5,\"1A2B\",\"01C3\",7", Registration{"+CREG", 5, "1A2B", "01C3", 7}},
+		{"+CREG: 3", Registration{"+CREG", 3, "", "", -1}},
+		{"+CREG: 1,\"1A2B\",\"01C3\",7", Registration{"+CREG", 1, "1A2B", "01C3", 7}},
+		{"+CEREG: 2,4,,,", Registration{"+CEREG", 4, "", "", -1}},
+	}
+	for _, tt := range tests {
+		if got := parsePacket("OK", tt.line, ""); got != tt.want {
+			t.Errorf("parsePacket(%q) = %#v, want %#v", tt.line, got, tt.want)
+		}
+	}
+}
+
+func TestRegistrationIsRegistered(t *testing.T) {
+	for state := -1; state <= 8; state++ {
+		r := Registration{Command: "+CREG", State: state}
+		want := state == RegistrationHome || state == RegistrationRoaming ||
+			state == RegistrationSMSOnlyHome || state == RegistrationSMSOnlyRoaming
+		if got := r.IsRegistered(); got != want {
+			t.Errorf("%v: IsRegistered() = %v, want %v", r, got, want)
+		}
+	}
+	if got := (Registration{Command: "+CREG", State: 2}).String(); got != "+CREG: 2 (searching)" {
+		t.Errorf("String() = %q", got)
+	}
+}
+
+func TestRestart(t *testing.T) {
+	var port bytes.Buffer
+	if err := Restart(&port); err != nil {
+		t.Fatalf("Restart: %v", err)
+	}
+	if got := port.String(); got != "AT+CFUN=1,1\r\n" {
+		t.Errorf("Restart wrote %q, want %q", got, "AT+CFUN=1,1\r\n")
+	}
 }
 
 var storageAreasReplay = []string{

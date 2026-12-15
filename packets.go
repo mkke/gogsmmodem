@@ -1,6 +1,9 @@
 package gogsmmodem
 
-import "time"
+import (
+	"fmt"
+	"time"
+)
 
 // Packet is an answer or a report that the modem sent. Its dynamic type is
 // one of the types in this file.
@@ -28,6 +31,80 @@ type SignalStatus struct {
 // RSSIStatus is a ^RSSI report: the received signal strength.
 type RSSIStatus struct {
 	RSSI int
+}
+
+// Registration states of 3GPP TS 27.007 for +CREG and +CEREG.
+const (
+	RegistrationNotSearching   = 0
+	RegistrationHome           = 1
+	RegistrationSearching      = 2
+	RegistrationDenied         = 3
+	RegistrationUnknown        = 4
+	RegistrationRoaming        = 5
+	RegistrationSMSOnlyHome    = 6
+	RegistrationSMSOnlyRoaming = 7
+)
+
+// registrationStates names the registration states for String.
+var registrationStates = map[int]string{
+	RegistrationNotSearching:   "not searching",
+	RegistrationHome:           "home network",
+	RegistrationSearching:      "searching",
+	RegistrationDenied:         "registration denied",
+	RegistrationUnknown:        "unknown",
+	RegistrationRoaming:        "roaming",
+	RegistrationSMSOnlyHome:    "SMS only, home network",
+	RegistrationSMSOnlyRoaming: "SMS only, roaming",
+}
+
+// Registration is a +CREG or +CEREG answer or report: the modem's
+// registration with the network. Command is "+CREG" or "+CEREG". Area is
+// the location or tracking area code and Cell the cell id, both in hex and
+// empty when the modem does not report them. AcT is the access technology,
+// and -1 when not reported.
+type Registration struct {
+	Command string
+	State   int
+	Area    string
+	Cell    string
+	AcT     int
+}
+
+// IsRegistered reports whether State is registered, on the home network or
+// roaming, for every service or for SMS only.
+func (r Registration) IsRegistered() bool {
+	switch r.State {
+	case RegistrationHome, RegistrationRoaming, RegistrationSMSOnlyHome, RegistrationSMSOnlyRoaming:
+		return true
+	}
+	return false
+}
+
+// String returns the command and the state, such as "+CREG: 2 (searching)".
+func (r Registration) String() string {
+	s := fmt.Sprintf("%s: %d", r.Command, r.State)
+	if name, ok := registrationStates[r.State]; ok {
+		s += " (" + name + ")"
+	}
+	return s
+}
+
+// Operator is the +COPS answer: how the modem selects its network, and the
+// network it is on. Format and AcT are -1, and Name is empty, while the
+// modem is on no network.
+type Operator struct {
+	Mode   int
+	Format int
+	Name   string
+	AcT    int
+}
+
+// SignalQuality is the +CSQ answer. RSSI runs from 0 (-113 dBm or less) to
+// 31 (-51 dBm or more), and BER from 0 to 7. The value 99 is unknown in
+// both.
+type SignalQuality struct {
+	RSSI int
+	BER  int
 }
 
 // MessageNotification is a +CMTI report: a new message at Index in Storage.

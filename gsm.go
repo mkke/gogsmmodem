@@ -172,6 +172,103 @@ func (self *Modem) SendMessage(telephone, body string) error {
 	return err
 }
 
+// CSRegistration returns the +CREG answer: the modem's registration for
+// circuit-switched service, which carries text messages.
+func (self *Modem) CSRegistration() (Registration, error) {
+	return self.registration("+CREG")
+}
+
+// EPSRegistration returns the +CEREG answer: the modem's registration for
+// LTE packet service.
+func (self *Modem) EPSRegistration() (Registration, error) {
+	return self.registration("+CEREG")
+}
+
+// registration sends the read form of cmd, +CREG or +CEREG, and returns its
+// answer.
+func (self *Modem) registration(cmd string) (Registration, error) {
+	packet, err := self.send(cmd + "?")
+	if err != nil {
+		return Registration{}, err
+	}
+	if r, ok := packet.(Registration); ok {
+		return r, nil
+	}
+	return Registration{}, fmt.Errorf("gogsmmodem: AT%s?: %#v instead of the registration", cmd, packet)
+}
+
+// Operator returns the +COPS answer: the network the modem is on.
+func (self *Modem) Operator() (Operator, error) {
+	packet, err := self.send("+COPS?")
+	if err != nil {
+		return Operator{}, err
+	}
+	if o, ok := packet.(Operator); ok {
+		return o, nil
+	}
+	return Operator{}, fmt.Errorf("gogsmmodem: AT+COPS?: %#v instead of the operator", packet)
+}
+
+// SignalQuality returns the +CSQ answer: the received signal strength and
+// the bit error rate.
+func (self *Modem) SignalQuality() (SignalQuality, error) {
+	packet, err := self.send("+CSQ")
+	if err != nil {
+		return SignalQuality{}, err
+	}
+	if q, ok := packet.(SignalQuality); ok {
+		return q, nil
+	}
+	return SignalQuality{}, fmt.Errorf("gogsmmodem: AT+CSQ: %#v instead of the signal quality", packet)
+}
+
+// Restart writes AT+CFUN=1,1 to port, which restarts the modem as a power
+// cycle does, and returns the error of the write. It reads no answer: the
+// modem leaves its bus while it restarts, so its port fails, and the port
+// can come back under another device path. Restart takes a port that no
+// Modem reads, such as one New failed on.
+func Restart(port io.Writer) error {
+	_, err := io.WriteString(port, formatCommand("+CFUN", 1, 1))
+	return err
+}
+
+// parseRegistration returns the Registration of a +CREG or +CEREG line. An
+// answer starts with the report setting <n> before <stat>, and a report the
+// modem sends on its own starts with <stat>. The field after <stat> is a
+// quoted area code, so a second field that is a number marks an answer.
+func parseRegistration(command string, args []any) Registration {
+	if len(args) >= 2 {
+		if _, ok := args[1].(int); ok {
+			args = args[1:]
+		}
+	}
+	return Registration{
+		Command: command,
+		State:   intArg(args, 0),
+		Area:    textArg(args, 1),
+		Cell:    textArg(args, 2),
+		AcT:     intArg(args, 3),
+	}
+}
+
+// intArg returns args[i] when it is a number, and -1 otherwise.
+func intArg(args []any, i int) int {
+	if i < len(args) {
+		if n, ok := args[i].(int); ok {
+			return n
+		}
+	}
+	return -1
+}
+
+// textArg returns args[i] as text, and "" when args has no field i.
+func textArg(args []any, i int) string {
+	if i < len(args) {
+		return fmt.Sprint(args[i])
+	}
+	return ""
+}
+
 // lineChannel returns the lines read from r, without their line ends and
 // without empty lines. The prompt "> " is a line of its own once nothing
 // follows it, as the modem sends it without a line end. The channel is
@@ -269,6 +366,12 @@ func parsePacket(status, header, body string) Packet {
 		}
 	case "+CMTI":
 		return MessageNotification{args[0].(string), args[1].(int)}
+	case "+CREG", "+CEREG":
+		return parseRegistration(ls[0], args)
+	case "+COPS":
+		return Operator{intArg(args, 0), intArg(args, 1), textArg(args, 2), intArg(args, 3)}
+	case "+CSQ":
+		return SignalQuality{intArg(args, 0), intArg(args, 1)}
 	case "+CSCA":
 		return SMSCAddress{args}
 	case "+CMGR":
@@ -368,6 +471,9 @@ func (self *Modem) listen() {
 				}
 				header = ""
 				body = ""
+				// The command has its answer, so a later line that starts
+				// with its name is a report the modem sends on its own.
+				last = ""
 			} else if header != "" {
 				// the body following a header
 				body += line

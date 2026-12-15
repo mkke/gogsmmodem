@@ -55,6 +55,14 @@ func main() {
 ```
 
 ### Changelog
+0.5.0
+
+- `CSRegistration`, `EPSRegistration`, `Operator` and `SignalQuality`
+  return the answers to `AT+CREG?`, `AT+CEREG?`, `AT+COPS?` and `AT+CSQ`.
+- `+CREG` and `+CEREG` reports the modem sends on its own arrive on `OOB`
+  as `Registration`.
+- `Restart` writes `AT+CFUN=1,1` to a port, which restarts the modem.
+
 0.4.0
 
 - `SendMessage` waits for the modem's `> ` prompt before it sends the
