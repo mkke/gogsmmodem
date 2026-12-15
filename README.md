@@ -55,6 +55,12 @@ func main() {
 ```
 
 ### Changelog
+0.4.0
+
+- `SendMessage` waits for the modem's `> ` prompt before it sends the
+  body, and returns the `*ModemError` of a modem that refuses `+CMGS`
+  without sending the body.
+
 0.3.0
 
 - A command the modem does not answer within `CommandTimeout` returns

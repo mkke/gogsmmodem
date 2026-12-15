@@ -70,6 +70,10 @@ type MessageList []Message
 // OK is the answer of a command the modem accepted.
 type OK struct{}
 
+// Prompt is the "> " the modem sends when it waits for the body of a
+// command such as +CMGS.
+type Prompt struct{}
+
 // ERROR is the answer of a command the modem refused.
 type ERROR struct {
 	// Status is the modem's final line: ERROR, +CME ERROR: <n> or

@@ -1,7 +1,9 @@
 package gogsmmodem
 
 import (
+	"errors"
 	"fmt"
+	"io"
 	"log"
 	"reflect"
 	"testing"
@@ -257,11 +259,13 @@ func TestGetMissingMessage(t *testing.T) {
 	modem.Close()
 }
 
+// sendMessageReplay answers +CMGS with the prompt as the modem sends it,
+// without a line end.
 var sendMessageReplay = []string{
 	"->AT+CMGS=\"441234567890\"\r\n",
-	"<-> \r\n",
+	"<-\r\n> ",
 	"->Body\x00\x1a",
-	"<-\r\nOK\r\n",
+	"<-\r\n+CMGS: 7\r\n\r\nOK\r\n",
 }
 
 func TestSendMessage(t *testing.T) {
@@ -275,6 +279,46 @@ func TestSendMessage(t *testing.T) {
 		t.Error("Expected: no error, got:", err)
 	}
 	modem.Close()
+}
+
+// sendRefusedReplay answers +CMGS with an error instead of the prompt and
+// expects no body.
+var sendRefusedReplay = []string{
+	"->AT+CMGS=\"441234567890\"\r\n",
+	"<-\r\n+CMS ERROR: 330\r\n",
+}
+
+func TestSendMessageRefused(t *testing.T) {
+	modem, err := New(NewMockSerialPort(appendLists(initReplay, sendRefusedReplay)), true)
+	if err != nil {
+		t.Fatal("Expected: no error, got:", err)
+	}
+	defer modem.Close()
+
+	err = modem.SendMessage("441234567890", "Body")
+	var me *ModemError
+	if !errors.As(err, &me) || !me.CMS || me.Code != 330 {
+		t.Errorf("Expected: +CMS ERROR 330, got: %v", err)
+	}
+}
+
+func TestLineChannelPrompt(t *testing.T) {
+	r, w := io.Pipe()
+	defer w.Close()
+	done := make(chan struct{})
+	defer close(done)
+	lines := lineChannel(r, done)
+
+	// The port stays open after the prompt, as the modem waits for the body.
+	go w.Write([]byte("\r\n> "))
+	select {
+	case line := <-lines:
+		if line != "> " {
+			t.Errorf("Expected: %q, got: %q", "> ", line)
+		}
+	case <-time.After(time.Second):
+		t.Error("Expected: the prompt, got: nothing within 1 s")
+	}
 }
 
 var listMessagesReplay = []string{

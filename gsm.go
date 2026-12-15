@@ -13,6 +13,7 @@ package gogsmmodem
 import (
 	"bufio"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"regexp"
@@ -172,29 +173,49 @@ func (self *Modem) SendMessage(telephone, body string) error {
 }
 
 // lineChannel returns the lines read from r, without their line ends and
-// without empty lines. The channel is closed after the first read error, or
-// when done is closed.
+// without empty lines. The prompt "> " is a line of its own once nothing
+// follows it, as the modem sends it without a line end. The channel is
+// closed after the first read error, or when done is closed.
 func lineChannel(r io.Reader, done <-chan struct{}) <-chan string {
 	ret := make(chan string)
 	go func() {
 		defer close(ret)
 		buffer := bufio.NewReader(r)
+		var line []byte
+		// emit sends the pending line without its line end. A modem ends
+		// a line with CRLF, and some adapters with LF alone.
+		emit := func() bool {
+			s := strings.TrimSuffix(strings.TrimSuffix(string(line), "\n"), "\r")
+			line = line[:0]
+			if s == "" {
+				return true
+			}
+			select {
+			case ret <- s:
+				return true
+			case <-done:
+				return false
+			}
+		}
 		for {
-			line, err := buffer.ReadString(10)
-			// A modem ends a line with CRLF, and some adapters with LF alone.
-			line = strings.TrimSuffix(strings.TrimSuffix(line, "\n"), "\r")
-			if line != "" {
-				select {
-				case ret <- line:
-				case <-done:
+			b, err := buffer.ReadByte()
+			if err != nil {
+				// bufio reports ErrNoProgress after 100 reads that
+				// returned no data and no error, which is what a port
+				// with a read timeout returns on an idle line.
+				if err == io.ErrNoProgress {
+					continue
+				}
+				emit()
+				return
+			}
+			line = append(line, b)
+			// The prompt is complete when nothing has come after it.
+			prompt := buffer.Buffered() == 0 && string(line) == "> "
+			if b == '\n' || prompt {
+				if !emit() {
 					return
 				}
-			}
-			// bufio reports ErrNoProgress after 100 reads that returned
-			// no data and no error, which is what a port with a read
-			// timeout returns on an idle line.
-			if err != nil && err != io.ErrNoProgress {
-				return
 			}
 		}
 	}()
@@ -351,7 +372,12 @@ func (self *Modem) listen() {
 				// the body following a header
 				body += line
 			} else if line == "> " {
-				// raw mode for body
+				// the modem waits for the body of the command
+				select {
+				case self.rx <- Prompt{}:
+				case <-self.done:
+					return
+				}
 			} else {
 				// OOB packet
 				p := parsePacket("OK", line, "")
@@ -417,13 +443,26 @@ func (self *Modem) expire() error {
 	return ErrTimeout
 }
 
-// sendBody sends the AT command cmd with args, then body, and returns the
-// modem's answer, as send does.
+// sendBody sends the AT command cmd with args, waits for the modem's prompt,
+// then sends body, and returns the modem's answer, as send does. A modem
+// that refuses cmd answers with a final status instead of the prompt, and
+// sendBody then returns that error without sending body. A modem takes no
+// body before its prompt, so a body sent earlier is lost and the command
+// never ends.
 func (self *Modem) sendBody(cmd string, body string, args ...any) (Packet, error) {
 	deadline := time.NewTimer(commandTimeout)
 	defer deadline.Stop()
 	if err := self.transmit(formatCommand(cmd, args...), deadline.C); err != nil {
 		return nil, err
+	}
+	prompt, err := self.receive(deadline.C)
+	if err != nil {
+		return nil, err
+	}
+	if e, ok := prompt.(ERROR); ok {
+		return prompt, newModemError(cmd, e.Status)
+	} else if _, ok := prompt.(Prompt); !ok {
+		return prompt, fmt.Errorf("gogsmmodem: AT%s: %#v instead of the prompt", cmd, prompt)
 	}
 	if err := self.transmit(body+"\x1a", deadline.C); err != nil {
 		return nil, err
