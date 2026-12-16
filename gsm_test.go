@@ -14,7 +14,44 @@ import (
 
 func TestMain(m *testing.M) {
 	cancelSettle = 10 * time.Millisecond
+	// A replay expects each write, so New must not repeat AT in a test
+	// that does not ask for it.
+	probeInterval = time.Minute
 	os.Exit(m.Run())
+}
+
+// withProbeInterval sets probeInterval to d until the test ends.
+func withProbeInterval(t *testing.T, d time.Duration) {
+	t.Helper()
+	prev := probeInterval
+	probeInterval = d
+	t.Cleanup(func() { probeInterval = prev })
+}
+
+// A modem that loses its answer to the first AT answers the next one, and
+// New finishes.
+func TestInitRepeatsAT(t *testing.T) {
+	withProbeInterval(t, 20*time.Millisecond)
+	replay := appendLists([]string{"->\x1b", "->AT\r\n"}, initReplay[1:])
+	modem, err := New(NewMockSerialPort(replay), false)
+	if err != nil {
+		t.Fatal("Expected: no error, got:", err)
+	}
+	modem.Close()
+}
+
+// When the answers to two AT arrive together, New drops the second rather
+// than taking it for the answer to ATE0.
+func TestInitDropsLateAnswer(t *testing.T) {
+	withProbeInterval(t, 20*time.Millisecond)
+	replay := appendLists(
+		[]string{"->\x1b", "->AT\r\n", "->AT\r\n", "<-\r\nOK\r\n", "<-\r\nOK\r\n"},
+		initReplay[3:])
+	modem, err := New(NewMockSerialPort(replay), false)
+	if err != nil {
+		t.Fatal("Expected: no error, got:", err)
+	}
+	modem.Close()
 }
 
 var initReplay = []string{

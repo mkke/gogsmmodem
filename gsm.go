@@ -15,7 +15,9 @@
 // reports before New returns, and the caller reads OOB only after it.
 //
 // New first writes ESC, which cancels a text entry an earlier process left
-// the modem in, and then waits a second before its first command.
+// the modem in, and then waits a second. It then sends AT every
+// probeInterval until the modem answers one: a modem on a reopened USB port
+// can lose the first packet it sends, which is then the answer to AT.
 package gogsmmodem
 
 import (
@@ -39,9 +41,8 @@ const (
 	MessageTimeout = time.Minute
 )
 
-// StartTimeout bounds the wait for the answer to each command of New. A
-// Huawei ME906s with firmware 11.617.00.00.11 holds the commands it gets
-// for about 80 seconds after its port opens, and answers them after that.
+// StartTimeout bounds the wait for the answer to each command of New, and
+// the time New sends AT until the modem answers one.
 const StartTimeout = 2 * time.Minute
 
 // commandTimeout, messageTimeout and startTimeout are the bounds in force.
@@ -53,8 +54,12 @@ var (
 )
 
 // cancelSettle is how long New reads and drops the answers to its cancel of
-// a text entry. The tests shorten it.
+// a text entry, and the late answers to its AT. The tests shorten it.
 var cancelSettle = time.Second
+
+// probeInterval is how long New waits for the answer to one AT before it
+// sends the next. The tests lengthen it.
+var probeInterval = 2 * time.Second
 
 // Modem is a GSM modem that New has initialised. Each method sends one AT
 // command and waits for its reply, so a Modem serves one caller at a time.
@@ -743,13 +748,48 @@ func (self *Modem) cancelInput() error {
 	if err := self.transmit("\x1b", settle.C); err != nil {
 		return err
 	}
+	return self.dropAnswers(settle.C)
+}
+
+// dropAnswers reads and drops the answers that listen passes on until done
+// fires. It returns nil then, and ErrClosed when listen stops first.
+func (self *Modem) dropAnswers(done <-chan time.Time) error {
 	for {
 		select {
 		case <-self.rx:
 		case <-self.stopped:
 			return ErrClosed
-		case <-settle.C:
+		case <-done:
 			return nil
+		}
+	}
+}
+
+// probe sends AT every probeInterval until the modem answers one, and then
+// drops the answers that arrive within cancelSettle, which belong to an
+// earlier AT. It returns ErrClosed when listen stops, and ErrTimeout when no
+// AT is answered within startTimeout.
+func (self *Modem) probe() error {
+	deadline := time.NewTimer(startTimeout)
+	defer deadline.Stop()
+	for {
+		if err := self.transmit(formatCommand(""), deadline.C); err != nil {
+			return err
+		}
+		next := time.NewTimer(probeInterval)
+		select {
+		case <-self.rx:
+			next.Stop()
+			settle := time.NewTimer(cancelSettle)
+			defer settle.Stop()
+			return self.dropAnswers(settle.C)
+		case <-self.stopped:
+			next.Stop()
+			return ErrClosed
+		case <-deadline.C:
+			next.Stop()
+			return self.expire()
+		case <-next.C:
 		}
 	}
 }
@@ -765,7 +805,7 @@ func (self *Modem) init() error {
 	if err := self.cancelInput(); err != nil {
 		return err
 	}
-	if _, err := send(""); err != nil {
+	if err := self.probe(); err != nil {
 		return err
 	}
 	log.Println("Modem answers")
