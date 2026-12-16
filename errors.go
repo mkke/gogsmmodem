@@ -12,7 +12,7 @@ var ErrClosed = errors.New("gogsmmodem: modem closed")
 
 // ErrTimeout is the error of a command the modem did not answer within
 // CommandTimeout, within MessageTimeout for +CMGS, or within StartTimeout
-// for the first command of New. The Modem
+// for a command of New. The Modem
 // then stops reading the port and closes OOB. The port stays open until
 // Close.
 var ErrTimeout = errors.New("gogsmmodem: no answer from the modem")

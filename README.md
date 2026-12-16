@@ -55,6 +55,12 @@ func main() {
 ```
 
 ### Changelog
+0.10.0
+
+- Each command of `New` waits `StartTimeout` for its answer.
+- `Revision` returns the firmware version (`AT+CGMR`). An answer made of
+  lines of text without a command name arrives as `Text`.
+
 0.9.0
 
 - The first command of `New` waits `StartTimeout` (2 minutes) for its

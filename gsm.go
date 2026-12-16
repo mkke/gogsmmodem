@@ -6,7 +6,7 @@
 // One goroutine per Modem reads the port and writes the commands. It stops
 // on Close, on the first failed read from the port, and when a command gets
 // no answer within CommandTimeout, MessageTimeout for +CMGS, or
-// StartTimeout for the first command of New.
+// StartTimeout for a command of New.
 // It then closes OOB, so a caller ranging over OOB sees the end of the modem
 // in each case. A command after that returns ErrClosed.
 //
@@ -39,9 +39,9 @@ const (
 	MessageTimeout = time.Minute
 )
 
-// StartTimeout bounds the wait for the answer to the first command of New.
-// A Huawei ME906s holds the commands it gets for about 80 seconds after its
-// port appears, and answers them after that.
+// StartTimeout bounds the wait for the answer to each command of New. A
+// Huawei ME906s with firmware 11.617.00.00.11 holds the commands it gets
+// for about 80 seconds after its port opens, and answers them after that.
 const StartTimeout = 2 * time.Minute
 
 // commandTimeout, messageTimeout and startTimeout are the bounds in force.
@@ -287,6 +287,18 @@ func (self *Modem) SignalQuality() (SignalQuality, error) {
 		return q, nil
 	}
 	return SignalQuality{}, fmt.Errorf("gogsmmodem: AT+CSQ: %#v instead of the signal quality", packet)
+}
+
+// Revision returns the +CGMR answer: the modem's firmware version.
+func (self *Modem) Revision() (string, error) {
+	packet, err := self.send("+CGMR")
+	if err != nil {
+		return "", err
+	}
+	if t, ok := packet.(Text); ok {
+		return strings.Join(t.Lines, " "), nil
+	}
+	return "", fmt.Errorf("gogsmmodem: AT+CGMR: %#v instead of the revision", packet)
 }
 
 // RFSwitch returns the ^RFSWITCH answer of a Huawei modem: the state of its
@@ -536,6 +548,9 @@ func (self *Modem) listen() {
 	defer close(self.reports)
 	in := lineChannel(self.port, self.done)
 	var echo, last, header, body string
+	// text holds the lines of an answer that has no command name, such as
+	// the answer to +CGMR.
+	var text []string
 	for {
 		select {
 		case <-self.done:
@@ -560,6 +575,10 @@ func (self *Modem) listen() {
 				body = ""
 			} else if isFinalStatus(line) {
 				packet := parsePacket(line, header, body)
+				if _, ok := packet.(OK); ok && len(text) > 0 {
+					packet = Text{Lines: text}
+				}
+				text = nil
 				select {
 				case self.rx <- packet:
 				case <-self.done:
@@ -573,6 +592,11 @@ func (self *Modem) listen() {
 			} else if header != "" {
 				// the body following a header
 				body += line
+			} else if last != "" && !startsWith(line, "+") && !startsWith(line, "^") && line != "> " {
+				// A line without a command name while a command waits is
+				// its answer. A report the modem sends on its own starts
+				// with + or ^.
+				text = append(text, line)
 			} else if line == "> " {
 				// the modem waits for the body of the command
 				select {
@@ -731,11 +755,13 @@ func (self *Modem) cancelInput() error {
 // a Huawei ME906s attached to the network left ATZ without an answer for
 // more than 10 seconds, and init sets every value it relies on itself.
 func (self *Modem) init() error {
-	send := self.send
+	send := func(cmd string, args ...any) (Packet, error) {
+		return self.sendWithin(startTimeout, cmd, args...)
+	}
 	if err := self.cancelInput(); err != nil {
 		return err
 	}
-	if _, err := self.sendWithin(startTimeout, ""); err != nil {
+	if _, err := send(""); err != nil {
 		return err
 	}
 	log.Println("Modem answers")

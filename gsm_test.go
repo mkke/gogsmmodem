@@ -591,6 +591,23 @@ func TestSendMessageTimeout(t *testing.T) {
 	}
 }
 
+// The firmware version arrives as a line of text without a command name,
+// and a report the modem sends meanwhile still goes to OOB.
+func TestRevision(t *testing.T) {
+	modem, err := New(NewMockSerialPort(appendLists(initReplay, []string{
+		"->AT+CGMR\r\n",
+		"<-\r\n^RSSI: 16\r\n\r\n11.617.00.00.11\r\n\r\nOK\r\n",
+	})), false)
+	if err != nil {
+		t.Fatal("Expected: no error, got:", err)
+	}
+	rev, err := modem.Revision()
+	if err != nil || rev != "11.617.00.00.11" {
+		t.Errorf("Revision() = %q, %v, want 11.617.00.00.11", rev, err)
+	}
+	assertOOBCommands(t, modem, []Packet{RSSIStatus{16}})
+}
+
 func TestRestart(t *testing.T) {
 	var port bytes.Buffer
 	if err := Restart(&port); err != nil {

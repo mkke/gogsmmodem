@@ -158,6 +158,12 @@ type StorageInfo struct {
 // MessageList is the +CMGL answer: the stored messages.
 type MessageList []Message
 
+// Text is the answer of a command that answers with lines of text and no
+// command name, such as +CGMR.
+type Text struct {
+	Lines []string
+}
+
 // OK is the answer of a command the modem accepted.
 type OK struct{}
 
