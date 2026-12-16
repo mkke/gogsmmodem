@@ -283,6 +283,28 @@ func TestGetMessage(t *testing.T) {
 	modem.Close()
 }
 
+var multiLineMessageReplay = []string{
+	"->AT+CMGR=1\r\n",
+	"<-\r\n+CMGR: \"REC UNREAD\",\"+441234567890\",,\"14/02/01,15:07:43+00\"\r\nStopped\r\nAux output: OFF\r\nTemperature: 13.0C\r\nBattery voltage: 12.10V\r\n\r\nOK\r\n",
+}
+
+func TestGetMessageKeepsLineBreaks(t *testing.T) {
+	modem, err := New(NewMockSerialPort(appendLists(initReplay, multiLineMessageReplay)), true)
+	if err != nil {
+		t.Fatal("Expected: no error, got:", err)
+	}
+	defer modem.Close()
+
+	msg, err := modem.GetMessage(1)
+	if err != nil {
+		t.Fatal("GetMessage:", err)
+	}
+	want := "Stopped\nAux output: OFF\nTemperature: 13.0C\nBattery voltage: 12.10V"
+	if msg.Body != want {
+		t.Errorf("Body = %q, want %q", msg.Body, want)
+	}
+}
+
 var missingMessageReplay = []string{
 	"->AT+CMGR=1\r\n",
 	"<-\r\nOK\r\n",

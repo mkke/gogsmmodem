@@ -590,7 +590,11 @@ func (self *Modem) listen() {
 				// with its name is a report the modem sends on its own.
 				last = ""
 			} else if header != "" {
-				// the body following a header
+				// the body following a header. The reader strips each
+				// line end, so the lines of a body are joined with "\n".
+				if body != "" {
+					body += "\n"
+				}
 				body += line
 			} else if last != "" && !startsWith(line, "+") && !startsWith(line, "^") && line != "> " {
 				// A line without a command name while a command waits is

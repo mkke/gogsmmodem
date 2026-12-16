@@ -132,7 +132,8 @@ type SMSCAddress struct {
 	Args []any
 }
 
-// Message is a +CMGR or +CMGL answer: one stored message.
+// Message is a +CMGR or +CMGL answer: one stored message. Body holds the
+// lines of the text joined with "\n". An empty line of the text is not kept.
 type Message struct {
 	Index     int
 	Status    string
