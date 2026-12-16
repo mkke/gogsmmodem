@@ -55,6 +55,11 @@ func main() {
 ```
 
 ### Changelog
+0.8.0
+
+- `New` sends `AT` instead of `ATZ`, and each of its commands waits
+  `CommandTimeout`. `InitTimeout` is gone.
+
 0.7.0
 
 - The reports wait in a queue until the caller reads `OOB`. A modem that

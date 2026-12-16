@@ -5,8 +5,7 @@
 //
 // One goroutine per Modem reads the port and writes the commands. It stops
 // on Close, on the first failed read from the port, and when a command gets
-// no answer within CommandTimeout, MessageTimeout for +CMGS, or InitTimeout
-// for a command New sends.
+// no answer within CommandTimeout, or MessageTimeout for +CMGS.
 // It then closes OOB, so a caller ranging over OOB sees the end of the modem
 // in each case. A command after that returns ErrClosed.
 //
@@ -15,7 +14,7 @@
 // reports before New returns, and the caller reads OOB only after it.
 //
 // New first writes ESC, which cancels a text entry an earlier process left
-// the modem in, and then waits a second before it resets the modem.
+// the modem in, and then waits a second before its first command.
 package gogsmmodem
 
 import (
@@ -39,17 +38,11 @@ const (
 	MessageTimeout = time.Minute
 )
 
-// InitTimeout bounds the wait for the answer to each command New sends. A
-// modem answers these at once, so a modem that has not answered within it
-// does not answer at all.
-const InitTimeout = 10 * time.Second
-
-// commandTimeout, messageTimeout and initTimeout are the bounds in force.
-// The tests shorten them.
+// commandTimeout and messageTimeout are the bounds in force. The tests
+// shorten them.
 var (
 	commandTimeout = CommandTimeout
 	messageTimeout = MessageTimeout
-	initTimeout    = InitTimeout
 )
 
 // cancelSettle is how long New reads and drops the answers to its cancel of
@@ -708,7 +701,7 @@ func (self *Modem) sendWithin(bound time.Duration, cmd string, args ...any) (Pac
 // cancelInput writes ESC, which ends a text entry the modem may wait in
 // after a +CMGS prompt without sending the text. A modem in command mode
 // ignores it. The answers that arrive within cancelSettle are dropped, so
-// the answer to a cancelled entry is not taken for the answer to ATZ.
+// the answer to a cancelled entry is not taken for the answer to AT.
 func (self *Modem) cancelInput() error {
 	settle := time.NewTimer(cancelSettle)
 	defer settle.Stop()
@@ -726,21 +719,19 @@ func (self *Modem) cancelInput() error {
 	}
 }
 
-// init cancels a text entry the modem may wait in, then resets the modem
-// and sets it up for text messages. Each command gets initTimeout for its
-// answer.
+// init cancels a text entry the modem may wait in, checks that the modem
+// answers, and sets it up for text messages. It sends AT rather than ATZ:
+// a Huawei ME906s attached to the network left ATZ without an answer for
+// more than 10 seconds, and init sets every value it relies on itself.
 func (self *Modem) init() error {
-	send := func(cmd string, args ...any) (Packet, error) {
-		return self.sendWithin(initTimeout, cmd, args...)
-	}
+	send := self.send
 	if err := self.cancelInput(); err != nil {
 		return err
 	}
-	// clear settings
-	if _, err := send("Z"); err != nil {
+	if _, err := send(""); err != nil {
 		return err
 	}
-	log.Println("Reset")
+	log.Println("Modem answers")
 	// turn off echo
 	if _, err := send("E0"); err != nil {
 		return err
