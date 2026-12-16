@@ -5,7 +5,8 @@
 //
 // One goroutine per Modem reads the port and writes the commands. It stops
 // on Close, on the first failed read from the port, and when a command gets
-// no answer within CommandTimeout, or MessageTimeout for +CMGS.
+// no answer within CommandTimeout, MessageTimeout for +CMGS, or
+// StartTimeout for the first command of New.
 // It then closes OOB, so a caller ranging over OOB sees the end of the modem
 // in each case. A command after that returns ErrClosed.
 //
@@ -38,11 +39,17 @@ const (
 	MessageTimeout = time.Minute
 )
 
-// commandTimeout and messageTimeout are the bounds in force. The tests
-// shorten them.
+// StartTimeout bounds the wait for the answer to the first command of New.
+// A Huawei ME906s holds the commands it gets for about 80 seconds after its
+// port appears, and answers them after that.
+const StartTimeout = 2 * time.Minute
+
+// commandTimeout, messageTimeout and startTimeout are the bounds in force.
+// The tests shorten them.
 var (
 	commandTimeout = CommandTimeout
 	messageTimeout = MessageTimeout
+	startTimeout   = StartTimeout
 )
 
 // cancelSettle is how long New reads and drops the answers to its cancel of
@@ -728,7 +735,7 @@ func (self *Modem) init() error {
 	if err := self.cancelInput(); err != nil {
 		return err
 	}
-	if _, err := send(""); err != nil {
+	if _, err := self.sendWithin(startTimeout, ""); err != nil {
 		return err
 	}
 	log.Println("Modem answers")

@@ -187,16 +187,18 @@ func withCommandTimeout(t *testing.T, d time.Duration) {
 }
 
 // A modem that does not answer AT makes New return ErrTimeout after
-// commandTimeout.
+// startTimeout.
 func TestInitTimeout(t *testing.T) {
-	withCommandTimeout(t, 20*time.Millisecond)
+	prev := startTimeout
+	startTimeout = 20 * time.Millisecond
+	t.Cleanup(func() { startTimeout = prev })
 	port := NewMockSerialPort([]string{"->\x1b", "->AT\r\n"})
 	start := time.Now()
 	if _, err := New(port, false); err != ErrTimeout {
 		t.Errorf("New: err = %v, want ErrTimeout", err)
 	}
 	if elapsed := time.Since(start); elapsed > 5*time.Second {
-		t.Errorf("New returned after %v, want about commandTimeout", elapsed)
+		t.Errorf("New returned after %v, want about startTimeout", elapsed)
 	}
 	port.Close()
 }

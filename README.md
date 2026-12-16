@@ -55,6 +55,12 @@ func main() {
 ```
 
 ### Changelog
+0.9.0
+
+- The first command of `New` waits `StartTimeout` (2 minutes) for its
+  answer: a Huawei ME906s answers it only about 80 seconds after its port
+  appears.
+
 0.8.0
 
 - `New` sends `AT` instead of `ATZ`, and each of its commands waits
